@@ -69,8 +69,9 @@ notice 消息：`role: user`，`content` 为一条继续指令（含失败错误
 - 每轮最多放行 maxManualApprovals 次（默认 1；0 = 永不挂起），超限后本轮不再挂起、按原错误路径结束
 - 挂起超时 holdTimeoutMs（默认 180000ms=3 分钟；0 = 不限时，/status 中该条 deadlineAt 为 null 且 heldWithoutTimeout 为 true）；超时按取消处理
 - 挂起期间会话保持 running（不会 idle 清理）；/pause、卸载 / 热重载（teardown）、payload 中止都会放行并按取消结束
+- 挂起期间直接发新消息 = 自动放弃放行（人工接管即放行）：hold 立即按取消结算（endReason = takeover），排队消息马上进入下一轮——只认 source.kind === 'user' 的真实用户消息；本插件的重试 notice（session-robustness-retry）与各类上下文注入（runtime-context / time-context / skill-catalog / agent-instructions / compact-checkpoint / plugin:*）均不触发
 - 挂起与「继续上一轮」互斥：挂起期间 POST /retry → 409 CONFLICT_MODE（请用放行栏）；manualApproval 关闭时 POST /release → 409 CONFLICT_MODE
-- GET|POST /status 新增 heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview(≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }]
+- GET|POST /status 新增 heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview(≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }] 与 holdEnds: [{ sessionId, holdId, endReason, at, code }]（有界 24 条、最新在前；endReason ∈ released | cancelled | timeout | takeover | disposed | paused，只增不删）
 - POST /release { sessionId, action?: 'retry' | 'cancel' }（默认 retry；显式传值且 ∉ retry/cancel → 400 INVALID_ACTION，校验先于挂起查找）→ 200 { ok:true, action } | 400 MISSING_SESSION_ID | 400 INVALID_ACTION | 409 NOT_HELD | 409 ALREADY_RELEASED（双击竞态）
 - **默认关闭**（manualApproval: false 与 v0.2.0 逐字节一致；新配置项 manualApproval / holdTimeoutMs / maxManualApprovals 加入 volatile 持久化，共八个字段）
 

@@ -131,9 +131,9 @@ function getJson(route, path) {
 // agent/status & agent/disposed are EMIT events in the runtime: every listener
 // is invoked (no next chain). waterfall() would stop at the first listener that
 // ignores next, so dispatch these directly like the real emitter does.
-async function emitEvent(event, payload) {
+async function emitEvent(event, ...args) {
   for (const cb of listeners.get(event) || []) {
-    try { await cb(payload, () => {}); } catch (e) { console.error('emitEvent ' + event + ' error: ' + e); }
+    try { await cb(...args, () => {}); } catch (e) { console.error('emitEvent ' + event + ' error: ' + e); }
   }
 }
 
@@ -915,6 +915,30 @@ const rnb = await post(s0Route, '/session-robustness/api/release', { sessionId: 
 check('S10 INVALID_ACTION precedes NOT_HELD (no hold required)', rnb.status === 400 && rnb.body.error === 'INVALID_ACTION', JSON.stringify(rnb.body));
 await post(s0Route, '/session-robustness/api/release', { sessionId: 's5-held', action: 'cancel' });
 await r5hP;
+
+// S11 — human takeover (人工接管即放行, t16): while held, a REAL queued user
+// message (user/message + source.kind 'user') settles the hold as undefined
+// IMMEDIATELY so the queued message enters the next turn; our own retry notice
+// (session-robustness-retry) and injected context rows never trigger it.
+const s11h = mkProbe('s11-held');
+hProbes.set('s11-held', s11h.agent);
+const r11P = waterfall('agent/request-error', heldPayload(s11h.agent), () => Promise.resolve({ delegated: true }));
+await delayMs(25);
+const sst11a = await getJson(s0Route, '/session-robustness/api/status');
+check('S11 hold live before takeover', (sst11a.body.heldSessions || []).some((h) => h.sessionId === 's11-held'), JSON.stringify(sst11a.body.heldSessions));
+emitEvent('session/event', { id: 's11-held' }, { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'session-robustness-retry' } } });
+const sst11b = await getJson(s0Route, '/session-robustness/api/status');
+check('S11 own retry notice does NOT settle the hold', (sst11b.body.heldSessions || []).some((h) => h.sessionId === 's11-held'), JSON.stringify(sst11b.body.heldSessions));
+emitEvent('session/event', { id: 's11-held' }, { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'runtime-context' } } });
+const sst11c = await getJson(s0Route, '/session-robustness/api/status');
+check('S11 injected context row does NOT settle the hold', (sst11c.body.heldSessions || []).some((h) => h.sessionId === 's11-held'), JSON.stringify(sst11c.body.heldSessions));
+emitEvent('session/event', { id: 's11-held' }, { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } } });
+const sst11d = await getJson(s0Route, '/session-robustness/api/status');
+check('S11 real user message settles the hold immediately (takeover)', !(sst11d.body.heldSessions || []).some((h) => h.sessionId === 's11-held'), JSON.stringify(sst11d.body.heldSessions));
+const he11 = (sst11d.body.holdEnds || []).find((e) => e.sessionId === 's11-held');
+check('S11 /status holdEnds records endReason takeover', !!he11 && he11.endReason === 'takeover' && typeof he11.at === 'number' && typeof he11.code === 'string', JSON.stringify(sst11d.body.holdEnds || null));
+const r11 = await r11P;
+check('S11 takeover settles undefined (error turn, queued message next)', r11 === undefined, JSON.stringify(r11));
 
 // S8 — NEVER_RETRY QUOTA never holds even with manualApproval on (hRoute config;
 // delegated outcome robust to which listener ran the gate).

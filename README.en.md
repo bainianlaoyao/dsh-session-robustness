@@ -99,8 +99,9 @@ Hold/release rules (裁定 1):
 - At most `maxManualApprovals` releases per turn (default 1; 0 = never hold); past the cap the turn ends through its error path.
 - Hold timeout `holdTimeoutMs` (default 180000 ms = 3 min; 0 = no timeout — that row reports `deadlineAt: null` and `heldWithoutTimeout: true`); timeout releases as cancel.
 - While held the session stays running (never idle-cleaned). `/pause`, teardown (uninstall / hot reload) and payload abort all release as cancel.
+- Typing a real message while held = auto-abandon the hold (human takeover): the hold settles as a cancel immediately (`endReason: 'takeover'`) and the queued message enters the next turn right away — no waiting out the hold timeout. Only real user messages (`user/message` with `source.kind === 'user'`) trigger it; our own retry notice (`session-robustness-retry`) and the injected context rows (runtime-context / time-context / skill-catalog / agent-instructions / compact-checkpoint / plugin:*) never do.
 - Held vs continue are mutually exclusive: `POST /retry` while held → `409 CONFLICT_MODE` (use the dock); `POST /release` while `manualApproval` is off → `409 CONFLICT_MODE`.
-- `GET|POST /status` now reports `heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview (≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }]`.
+- `GET|POST /status` now reports `heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview (≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }]` and `holdEnds: [{ sessionId, holdId, endReason, at, code }]` (bounded at 24, newest first; `endReason` ∈ released | cancelled | timeout | takeover | disposed | paused — add-only).
 - `POST /release { sessionId, action?: 'retry' | 'cancel' }` (default retry; explicit value outside retry/cancel → `400 INVALID_ACTION`, validated before the hold lookup) → `200 { ok: true, action }` | `400 MISSING_SESSION_ID` | `400 INVALID_ACTION` | `409 NOT_HELD` | `409 ALREADY_RELEASED` (double-click race).
 
 ## Not this
