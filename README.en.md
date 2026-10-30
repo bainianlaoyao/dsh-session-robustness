@@ -79,7 +79,7 @@ session-robustness:
   jitterRatio: 0.2
   retrySuppressContext: lean # lean | full | off (context suppression for the continue button)
   manualApproval: false   # human-gated retry: hold failures the auto path gives up on
-  holdTimeoutMs: 900000   # hold timeout ms (default 15 min); 0 = no timeout
+  holdTimeoutMs: 180000   # hold timeout ms (default 3 min); 0 = no timeout
   maxManualApprovals: 1   # max releases per turn; 0 = never hold
   extraRetryableCodes: [] # e.g. INVALID_REQUEST; permanent codes are still refused
 ```
@@ -97,7 +97,7 @@ Hold/release rules (裁定 1):
 
 - Only failures the **auto path gives up on** are held: an in-flight auto retry never holds. `NEVER_RETRY` codes (AUTH / QUOTA / context overflow …) **never hold** — the 继续上一轮 button is disabled for them with a 「配置或模板问题，重试无法解决」 tooltip.
 - At most `maxManualApprovals` releases per turn (default 1; 0 = never hold); past the cap the turn ends through its error path.
-- Hold timeout `holdTimeoutMs` (default 900000 ms = 15 min; 0 = no timeout — that row reports `deadlineAt: null` and `heldWithoutTimeout: true`); timeout releases as cancel.
+- Hold timeout `holdTimeoutMs` (default 180000 ms = 3 min; 0 = no timeout — that row reports `deadlineAt: null` and `heldWithoutTimeout: true`); timeout releases as cancel.
 - While held the session stays running (never idle-cleaned). `/pause`, teardown (uninstall / hot reload) and payload abort all release as cancel.
 - Held vs continue are mutually exclusive: `POST /retry` while held → `409 CONFLICT_MODE` (use the dock); `POST /release` while `manualApproval` is off → `409 CONFLICT_MODE`.
 - `GET|POST /status` now reports `heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview (≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }]`.

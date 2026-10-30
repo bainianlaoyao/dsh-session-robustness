@@ -67,7 +67,7 @@ notice 消息：`role: user`，`content` 为一条继续指令（含失败错误
 
 - 只对**自动路径放弃**的失败生效：还在自动重试中的瞬时失败不会挂起；NEVER_RETRY 码（AUTH / QUOTA / 上下文溢出等）**永不挂起**——「继续上一轮」按钮对这类失败禁用并提示「配置或模板问题，重试无法解决」
 - 每轮最多放行 maxManualApprovals 次（默认 1；0 = 永不挂起），超限后本轮不再挂起、按原错误路径结束
-- 挂起超时 holdTimeoutMs（默认 900000ms=15 分钟；0 = 不限时，/status 中该条 deadlineAt 为 null 且 heldWithoutTimeout 为 true）；超时按取消处理
+- 挂起超时 holdTimeoutMs（默认 180000ms=3 分钟；0 = 不限时，/status 中该条 deadlineAt 为 null 且 heldWithoutTimeout 为 true）；超时按取消处理
 - 挂起期间会话保持 running（不会 idle 清理）；/pause、卸载 / 热重载（teardown）、payload 中止都会放行并按取消结束
 - 挂起与「继续上一轮」互斥：挂起期间 POST /retry → 409 CONFLICT_MODE（请用放行栏）；manualApproval 关闭时 POST /release → 409 CONFLICT_MODE
 - GET|POST /status 新增 heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview(≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }]
@@ -124,7 +124,7 @@ session-robustness:
   jitterRatio: 0.2
   retrySuppressContext: lean # lean | full | off（继续上一轮时的上下文抑制）
   manualApproval: false   # 人工放行：on 时自动路径放弃的失败挂起等人工决定
-  holdTimeoutMs: 900000   # 挂起超时 ms；0 = 不限时（默认 15 分钟）
+  holdTimeoutMs: 180000   # 挂起超时 ms；0 = 不限时（默认 3 分钟）
   maxManualApprovals: 1   # 每轮最多放行次数；0 = 永不挂起
   extraRetryableCodes: [] # 例如 INVALID_REQUEST；永久错误仍会被拒绝
 ```

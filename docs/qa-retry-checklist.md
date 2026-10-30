@@ -422,6 +422,7 @@ fixture 会话以 **aborted**（非 error）收尾 ⇒ 证明脚本严格区分 
 | 语法 | node --check lib/index.js && node --check lib/client.js | CHECK_OK |
 | 打包清单 | node scripts/check-pack.mjs | pack ok: dsh-session-robustness@0.3.0 |
 | 静态全量 | npm test（node test/smoke-static.mjs） | exit 0，smoke: ALL GREEN（195 行日志，0 FAIL） |
+| 复跑（工程师改动后：INVALID_API_KEY＋/release action 校验） | node --check ×2 / check-pack / npm test | SYNTAX_OK／pack ok: 0.3.0／exit 0 smoke ALL GREEN 169 PASS 0 fail（18:41，证据 /tmp/t18-smoke2.log，与 captain 侧门禁一致） |
 
 ### 8.2 S1-S8 逐条（smoke 行级证据 + 实现行号）— 全部 PASS
 | 判据 | 结论 | 证据 |

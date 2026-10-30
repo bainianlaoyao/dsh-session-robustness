@@ -787,7 +787,7 @@ const s1p = mkProbe('s1-no-hold');
 const sr1 = await waterfall('agent/request-error', heldPayload(s1p.agent), () => { inner1 += 1; return { delegated: true }; });
 check('S1 manualApproval=false: non-retryable failure delegates (v0.2.0 equivalent, no hold)', sr1 && sr1.delegated === true && inner1 === 1 && s1p.calls.length === 0, JSON.stringify(sr1));
 const sst1 = await getJson(s1Route, '/session-robustness/api/status');
-check('S1 defaults: manualApproval=false, holdTimeoutMs=900000, maxManualApprovals=1, heldSessions always present', sst1.body.config.manualApproval === false && sst1.body.config.holdTimeoutMs === 900000 && sst1.body.config.maxManualApprovals === 1 && Array.isArray(sst1.body.heldSessions) && sst1.body.heldSessions.length === 0, JSON.stringify({ c: sst1.body.config, h: sst1.body.heldSessions }));
+check('S1 defaults: manualApproval=false, holdTimeoutMs=180000, maxManualApprovals=1, heldSessions always present', sst1.body.config.manualApproval === false && sst1.body.config.holdTimeoutMs === 180000 && sst1.body.config.maxManualApprovals === 1 && Array.isArray(sst1.body.heldSessions) && sst1.body.heldSessions.length === 0, JSON.stringify({ c: sst1.body.config, h: sst1.body.heldSessions }));
 const sr1b = await post(s1Route, '/session-robustness/api/release', { sessionId: 's1-no-hold' });
 check('S1 /release with manualApproval off -> 409 CONFLICT_MODE', sr1b.status === 409 && sr1b.body && sr1b.body.error === 'CONFLICT_MODE', JSON.stringify(sr1b.body));
 
