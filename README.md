@@ -39,13 +39,14 @@ adapter 流失败
 
 进不了 waterfall 的失败本插件也接不到：`prepareCall` 抛错、标题/摘要走的 `ctx.llm.stream()`、工具调用失败。
 
-0.1.6 起，**只对 openai-codex**：流失败后丢掉该会话的 WebSocket 续写（`previous_response_id`）。pi-ai 的 `websocket-cached` / `auto` 会把失败流上的 `response.id` 当成续写锚点，API 已经恢复也会一直钉在那个不完整的响应上。官方那 5 次重试也会清（只观察 `llm/stream`，不在流内重试）。成功回合的续写保留；服务端 prompt cache 和会话历史不受影响。其它 provider 不动。
+0.1.6 起，**只对 openai-codex**：流失败后丢掉该会话的 WebSocket 续写（`previous_response_id`）。pi-ai 的 `websocket-cached` / `auto` 会把失败流上的 `response.id` 当成续写锚点，API 已经恢复也会一直钉在那个不完整的响应上。官方那 5 次重试也会清（只观察 `llm/stream`，不在流内重试）。成功回合的续写保留；服务端 prompt cache 和会话历史不受影响。其它 provider 不动。丢弃调用的是 pi-ai 未公开的 `closeOpenAICodexWebSocketSessions`——插件先做 `typeof === 'function'` 探测，若 pi-ai 升级删除或改名该导出，则降级为 `{ dropped:false, reason:'not-loaded', tried }`（在 /status 的 codexDrop 中可见）。
 
 0.2.0 起，回合以失败收尾后，composer 输入行右侧出现 **「继续上一轮」** 按钮（仅 idle 时显示）。点一下**不会重发你的消息**：宿主向 agent 投递一条**一次性提示（notice）**（`source.kind = 'session-robustness-retry'`，`form: 'notice'`，UI 渲染为灰色提示行、不产生用户气泡），由模型**从消息末尾继续**未完成的工作——失败回合的助手步骤 / 工具结果都在持久会话记录里，新回合自然接续；附件与启动上下文不会重放。按钮自带单飞与 in-flight 锁：重复点击或并发调用只会得到 `RETRY_INFLIGHT`，notice 已投未消费时不会追加第二条。
 
 继续走宿主新端点 `POST /session-robustness/api/retry`，请求体只要 `{ sessionId }`——错误码与摘要一律取自会话记录（localhost 单用户假设，端点无需鉴权）：
 
 - `400 MISSING_SESSION_ID` / `409 NO_AGENT` / `409 BUSY`（agent 正在运行）/ `409 NO_FAILED_TURN`（没有以 error 收尾的回合）/ `409 NOT_LAST_TURN`（失败回合之后会话已继续前进，继续语义不成立）/ `409 RETRY_INFLIGHT`（上一次继续还在途）/ `500 FOLLOWUP_FAILED`
+- **要立刻结束本轮请用 `POST /session-robustness/api/stop { sessionId }`**（v0.3.1）：无 agent → `409 NO_AGENT`；`agent.status === 'idle'` → `200 { ok:true, stopped:false, reason:'IDLE' }`（幂等不报错）；否则 `agent.cancel({ kind: 'user' })` → `200 { ok:true, stopped:true }`，并顺带清空本插件该会话的 live / attempts / armed / hold。**语义边界**：`/pause` 只停止自动重试（取消我们的退避等待）——它既中断不了已在飞的请求（只有该轮的 phase.abort 能中断，GUI 停止按钮同款调用 agent.cancel），也拦不住下游官方 llm-retry 对已交回回合的继续重试（456/987/2177/4317/8212ms 倍增序列）；挂起（held）态用「取消」（无在飞请求，settle 即结束）
 - `GET /status` 额外返回 `retry: { armedSessions, lastError }`
 
 notice 消息：`role: user`，`content` 为一条继续指令（含失败错误码、提示从消息末尾继续、不重复已完成步骤、不等待用户补充）；`source.summary` ≤120 字（超出截断加省略号）：「上一轮请求失败（错误码 `code`，取自 `turn/end reason.error.code`），已重试：从消息末尾继续（一次性提示）」，并带原文前 80 字作 UI 标签（取不到则省略）。
@@ -65,13 +66,13 @@ notice 消息：`role: user`，`content` 为一条继续指令（含失败错误
 
 挂起/放行规则（裁定 1）：
 
-- 只对**自动路径放弃**的失败生效：还在自动重试中的瞬时失败不会挂起；NEVER_RETRY 码（AUTH / QUOTA / 上下文溢出等）**永不挂起**——「继续上一轮」按钮对这类失败禁用并提示「配置或模板问题，重试无法解决」
+- 只对**自动路径放弃**的失败生效：还在自动重试中的瞬时失败不会挂起；NEVER_RETRY 码（AUTH / QUOTA / 上下文溢出等）**永不挂起**——「继续上一轮」按钮对这类失败禁用并提示「配置或模板问题，重试无法解决」。**请求结构（协议）失败从 0.3.2 起也永不挂起、永不自动重试**：结构化报错文案（`tool_use ids were found without tool_result blocks`、`messages.N.M` 校验、`unexpected tool_use_id`）或 `422`（`failure.status === 422`，或消息以 `422:` 开头——网关会把被拒的请求体伪装成「请稍后重试」文案）。同轮放行只会用同一份被拒请求体重建请求，挂起毫无意义；该回合作为错误路径结束，「继续上一轮」按钮对这类失败禁用并提示「请求被服务端拒绝，重试无法解决」
 - 每轮最多放行 maxManualApprovals 次（默认 1；0 = 永不挂起），超限后本轮不再挂起、按原错误路径结束
 - 挂起超时 holdTimeoutMs（默认 180000ms=3 分钟；0 = 不限时，/status 中该条 deadlineAt 为 null 且 heldWithoutTimeout 为 true）；超时按取消处理
 - 挂起期间会话保持 running（不会 idle 清理）；/pause、卸载 / 热重载（teardown）、payload 中止都会放行并按取消结束
 - 挂起期间直接发新消息 = 自动放弃放行（人工接管即放行）：hold 立即按取消结算（endReason = takeover），排队消息马上进入下一轮——只认 source.kind === 'user' 的真实用户消息；本插件的重试 notice（session-robustness-retry）与各类上下文注入（runtime-context / time-context / skill-catalog / agent-instructions / compact-checkpoint / plugin:*）均不触发
 - 挂起与「继续上一轮」互斥：挂起期间 POST /retry → 409 CONFLICT_MODE（请用放行栏）；manualApproval 关闭时 POST /release → 409 CONFLICT_MODE
-- GET|POST /status 新增 heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview(≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }] 与 holdEnds: [{ sessionId, holdId, endReason, at, code }]（有界 24 条、最新在前；endReason ∈ released | cancelled | timeout | takeover | disposed | paused，只增不删）
+- GET|POST /status 新增 heldSessions: [{ sessionId, holdId, since, deadlineAt, code, httpStatus, messagePreview(≤120), releasesSoFar, maxManualApprovals, heldWithoutTimeout? }] 与 holdEnds: [{ sessionId, holdId, endReason, at, code }]（有界 24 条、最新在前；endReason ∈ released | cancelled | timeout | takeover | disposed | paused | stop，只增不删）
 - POST /release { sessionId, action?: 'retry' | 'cancel' }（默认 retry；显式传值且 ∉ retry/cancel → 400 INVALID_ACTION，校验先于挂起查找）→ 200 { ok:true, action } | 400 MISSING_SESSION_ID | 400 INVALID_ACTION | 409 NOT_HELD | 409 ALREADY_RELEASED（双击竞态）
 - **默认关闭**（manualApproval: false 与 v0.2.0 逐字节一致；新配置项 manualApproval / holdTimeoutMs / maxManualApprovals 加入 volatile 持久化，共八个字段）
 

@@ -146,11 +146,12 @@ function check(name, cond, detail) {
 const {
   apply, name, VERSION, inject,
   DEFAULT_RETRYABLE, NEVER_RETRY, NETWORK_CODES,
-  resolveConfig, isRetryable, isRetryableFailure, isNetworkCode, computeDelay,
+  resolveConfig, isRetryable, isRetryableFailure, isProtocolFailure, isNetworkCode, computeDelay,
   dropCodexContinuation, wrapCodexStream, isCodexProvider,
 } = await import('../lib/index.js');
 
-check('exports name/version/inject', name === 'dsh-session-robustness' && VERSION === '0.3.0' && inject.includes('webServer'), `${name}@${VERSION} inject=${JSON.stringify(inject)}`);
+const pkgMeta = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+check('exports name/version/inject (version from package.json)', name === pkgMeta.name && VERSION === pkgMeta.version && inject.includes('webServer'), `${name}@${VERSION} inject=${JSON.stringify(inject)}`);
 check('default retryable includes TIMEOUT and STREAM_CLOSED', DEFAULT_RETRYABLE.includes('TIMEOUT') && DEFAULT_RETRYABLE.includes('TRANSPORT') && DEFAULT_RETRYABLE.includes('RATE_LIMIT') && DEFAULT_RETRYABLE.includes('STREAM_CLOSED') && DEFAULT_RETRYABLE.includes('MALFORMED_RESPONSE') && DEFAULT_RETRYABLE.includes('STREAM_READ_ERROR'), JSON.stringify(DEFAULT_RETRYABLE));
 check('never-retry includes AUTH/QUOTA/CONTEXT/ABORTED', NEVER_RETRY.includes('AUTH') && NEVER_RETRY.includes('QUOTA') && NEVER_RETRY.includes('CONTEXT_WINDOW_EXCEEDED') && NEVER_RETRY.includes('NO_ADAPTER') && NEVER_RETRY.includes('ABORTED'), JSON.stringify(NEVER_RETRY));
 check('NETWORK_CODES covers stream drop codes', NETWORK_CODES.includes('STREAM_CLOSED') && NETWORK_CODES.includes('MALFORMED_RESPONSE') && NETWORK_CODES.includes('STREAM'), JSON.stringify(NETWORK_CODES));
@@ -171,6 +172,16 @@ check('STREAM_READ_ERROR uppercase is network retry', isRetryableFailure(cfg, { 
 check('PI_AI_ERROR Upstream request failed is retryable', isRetryableFailure(cfg, { code: 'PI_AI_ERROR', message: 'Upstream request failed' }) === true);
 check('Upstream request failed as code is retryable', isRetryableFailure(cfg, { code: 'Upstream request failed', message: 'Upstream request failed' }) === true);
 check('empty code with Upstream request failed message is retryable', isRetryableFailure(cfg, { code: '', message: 'Upstream request failed' }) === true);
+// v0.3.2 request-shape (protocol 422) classification: waiting and same-turn
+// release rebuild the identical rejected request (the 0b614b45 incident: the
+// gateway masked `tool_use ids were found without tool_result blocks` behind a
+// retry-please 422 body under PI_AI_ERROR, then held/retried it forever).
+check('masked gateway 422 is protocol, not transient', isRetryableFailure(cfg, { code: 'PI_AI_ERROR', message: '422: {"message":"模型请求失败，请稍后重试或更换模型。","type":"api_error"}' }) === false && isProtocolFailure({ message: '422: {"message":"模型请求失败，请稍后重试或更换模型。","type":"api_error"}' }) === true);
+check('tool_use-without-tool_result wording is protocol', isRetryableFailure(cfg, { code: 'PI_AI_ERROR', message: '400 messages.1111.2: `tool_use` ids were found without `tool_result` blocks immediately after' }) === false && isProtocolFailure({ message: '`tool_use` ids were found without `tool_result` blocks' }) === true);
+check('failure.status 422 is protocol', isProtocolFailure({ code: 'PI_AI_ERROR', message: 'x', status: 422 }) === true && isRetryableFailure(cfg, { code: 'PI_AI_ERROR', message: 'opaque body', status: 422 }) === false);
+check('generic retry-please without 422 stays transient', isRetryableFailure(cfg, { code: 'PI_AI_ERROR', message: '服务暂时不可用，请稍后重试' }) === false && isRetryableFailure(cfg, { code: 'PI_AI_ERROR', message: 'Engine is overloaded, please retry.' }) === true);
+check('network code wins over protocol-looking message', isRetryableFailure(cfg, { code: 'STREAM_CLOSED', message: '422 stream ended mid-flight' }) === true);
+check('429 is not a protocol status', isProtocolFailure({ message: '', status: 429 }) === false && isProtocolFailure({ message: 'HTTP_422 something', status: 0 }) === false);
 {
   const closed = [];
   const drop = await dropCodexContinuation('sess-codex', {
@@ -856,12 +867,14 @@ await delayMs(10);
 check('S3 zero append after release (retry decision only, no followup/notice)', sr3 && sr3.kind === 'retry' && s3.calls.length === 0, 'decision=' + JSON.stringify(sr3) + ' calls=' + s3.calls.length);
 
 // S4 — heldSessions full field set; messagePreview <= 120; POST /status too.
+// status 400 (not 422): a 422 is a request-shape rejection the hold gate must
+// refuse (covered by S13); 400 still exercises the httpStatus field.
 const s4 = mkProbe('s4-fields');
-const r4P = waterfall('agent/request-error', heldPayload(s4.agent, { failure: { code: 'PI_AI_ERROR', message: 'x'.repeat(300), status: 422 } }), () => Promise.resolve({ delegated: true }));
+const r4P = waterfall('agent/request-error', heldPayload(s4.agent, { failure: { code: 'PI_AI_ERROR', message: 'x'.repeat(300), status: 400 } }), () => Promise.resolve({ delegated: true }));
 await delayMs(25);
 const sst4 = await getJson(hRoute, '/session-robustness/api/status');
 const h4 = (sst4.body.heldSessions || []).find((h) => h.sessionId === 's4-fields');
-check('S4 heldSessions field set complete', h4 && typeof h4.holdId === 'string' && h4.holdId.startsWith('hold-') && typeof h4.since === 'number' && typeof h4.deadlineAt === 'number' && h4.deadlineAt >= h4.since && h4.code === 'PI_AI_ERROR' && h4.httpStatus === 422 && typeof h4.messagePreview === 'string' && h4.releasesSoFar === 0 && h4.maxManualApprovals === 1, JSON.stringify(h4));
+check('S4 heldSessions field set complete', h4 && typeof h4.holdId === 'string' && h4.holdId.startsWith('hold-') && typeof h4.since === 'number' && typeof h4.deadlineAt === 'number' && h4.deadlineAt >= h4.since && h4.code === 'PI_AI_ERROR' && h4.httpStatus === 400 && typeof h4.messagePreview === 'string' && h4.releasesSoFar === 0 && h4.maxManualApprovals === 1, JSON.stringify(h4));
 check('S4 messagePreview bounded to 120 chars', h4 && h4.messagePreview.length === 120 && h4.messagePreview.endsWith('…'), JSON.stringify(h4 && h4.messagePreview));
 const st4p = await post(hRoute, '/session-robustness/api/status', {});
 check('S4 POST /status also reports heldSessions', st4p.body.heldSessions.some((h) => h.sessionId === 's4-fields'), '');
@@ -940,6 +953,43 @@ check('S11 /status holdEnds records endReason takeover', !!he11 && he11.endReaso
 const r11 = await r11P;
 check('S11 takeover settles undefined (error turn, queued message next)', r11 === undefined, JSON.stringify(r11));
 
+// S12 — /stop 真中断 (v0.3.1, t19): /pause only cancels OUR backoff wait — it
+// cannot interrupt an in-flight LLM request (only the turn's phase.abort can,
+// via agent.cancel({kind:'user'}), the same call the GUI stop button makes)
+// and a paused turn, as a downstream waterfall listener, returns control to
+// the official llm-retry which keeps retrying. /stop = real interrupt +
+// clears our live/attempts/armed/hold. Three states: no agent -> 409 NO_AGENT;
+// idle -> 200 stopped:false reason IDLE; otherwise cancel -> 200 stopped:true.
+const st12a = await post(s0Route, '/session-robustness/api/stop', { sessionId: 's12-ghost' });
+check('S12 /stop no agent -> 409 NO_AGENT', st12a.status === 409 && st12a.body.error === 'NO_AGENT', JSON.stringify(st12a.body));
+const s12idle = { id: 's12-idle', session: { id: 's12-idle' }, status: 'idle' };
+hProbes.set('s12-idle', s12idle);
+const st12b = await post(s0Route, '/session-robustness/api/stop', { sessionId: 's12-idle' });
+check('S12 /stop idle -> 200 stopped:false reason IDLE', st12b.status === 200 && st12b.body.ok === true && st12b.body.stopped === false && st12b.body.reason === 'IDLE', JSON.stringify(st12b.body));
+const s12calls = [];
+const s12run = { ...mkProbe('s12-run').agent, status: 'running', cancel: (cause) => { s12calls.push(cause); } };
+hProbes.set('s12-run', s12run);
+const s12holdP = waterfall('agent/request-error', heldPayload(s12run), () => Promise.resolve({ delegated: true }));
+await delayMs(25);
+const st12c0 = await getJson(s0Route, '/session-robustness/api/status');
+check('S12 running session held before /stop', (st12c0.body.heldSessions || []).some((h) => h.sessionId === 's12-run'), JSON.stringify(st12c0.body.heldSessions));
+const st12c = await post(s0Route, '/session-robustness/api/stop', { sessionId: 's12-run' });
+check('S12 /stop running -> 200 stopped:true', st12c.status === 200 && st12c.body.ok === true && st12c.body.stopped === true, JSON.stringify(st12c.body));
+check('S12 agent.cancel received {kind:"user"}', s12calls.length === 1 && s12calls[0] && s12calls[0].kind === 'user', JSON.stringify(s12calls));
+const st12d = await getJson(s0Route, '/session-robustness/api/status');
+check('S12 /stop clears hold (no heldSessions row for s12-run)', !(st12d.body.heldSessions || []).some((h) => h.sessionId === 's12-run'), JSON.stringify(st12d.body.heldSessions));
+check('S12 /stop clears live (no active row for s12-run)', !(st12d.body.active || []).some((a) => a.sessionId === 's12-run'), JSON.stringify(st12d.body.active));
+const he12 = (st12d.body.holdEnds || []).find((e) => e.sessionId === 's12-run');
+check('S12 holdEnds records endReason stop', !!he12 && he12.endReason === 'stop', JSON.stringify(he12 || null));
+const r12 = await s12holdP;
+check('S12 /stop settles the held turn undefined (error path ends it)', r12 === undefined, JSON.stringify(r12));
+// client static: dock 停止本轮 = pause then stop (serial, first failure
+// continues); held 取消 falls back to /stop on NOT_HELD; tooltip copy.
+const clientSrc12 = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+check('S12 client dock button 停止本轮 + pause->stop serial', clientSrc12.includes('停止本轮') && clientSrc12.includes('callHost("pause", {}).catch') && clientSrc12.includes('callHost("stop", { sessionId })'), '');
+check('S12 client tooltip 停止自动重试并结束本轮（不会重发你的消息）', clientSrc12.includes('停止自动重试并结束本轮（不会重发你的消息）'), '');
+check('S12 held cancel falls back to /stop on NOT_HELD', clientSrc12.includes('action !== "cancel"') && clientSrc12.includes('callHost("stop", { sessionId })'), '');
+
 // S8 — NEVER_RETRY QUOTA never holds even with manualApproval on (hRoute config;
 // delegated outcome robust to which listener ran the gate).
 let inner8 = 0;
@@ -995,8 +1045,7 @@ const st7 = await getJson(s7Route, '/session-robustness/api/status');
 check('S7 heldSessions empty while paused', st7.body.heldSessions.length === 0, JSON.stringify(st7.body.heldSessions));
 
 // S9 — D1 regression: NON-canonical NEVER_RETRY spellings never hold (normalized
-// via isNeverRetryCode; invalid_api_key covered by the INVALID_API_KEY entry).
-listeners.set('agent/request-error', []);
+// via isNeverRetryCode; invalid_api_key covered by the INVALID_API_KEY entry).listeners.set('agent/request-error', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -1013,6 +1062,22 @@ const r9b = await waterfall('agent/request-error', heldPayload(s9b.agent, { fail
 check('S9 invalid_api_key (credential family) never holds (delegates)', r9b && r9b.delegated === true && inner9b === 1, JSON.stringify(r9b));
 const st9 = await getJson(s9Route, '/session-robustness/api/status');
 check('S9 heldSessions empty after both spellings', st9.body.heldSessions.length === 0, JSON.stringify(st9.body.heldSessions));
+
+// S13 — v0.3.2: a request-shape (protocol 422) failure never enters the human
+// hold: a same-turn release rebuilds the identical rejected body (the
+// 0b614b45 futile-release loop). It also must not auto-retry; it delegates
+// straight to the error turn, where the client disables 继续上一轮 (message
+// mirror). Same apply as S9 (manualApproval=true, maxManualApprovals=1).
+let inner13 = 0;
+const s13a = mkProbe('s13-protocol');
+const r13a = await waterfall('agent/request-error', heldPayload(s13a.agent, { failure: { code: 'PI_AI_ERROR', message: '422: {"message":"模型请求失败，请稍后重试或更换模型。","type":"api_error"}' } }), () => { inner13 += 1; return { delegated: true }; });
+check('S13 masked 422 delegates without holding', r13a && r13a.delegated === true && inner13 === 1, JSON.stringify(r13a));
+let inner13b = 0;
+const s13b = mkProbe('s13-status-422');
+const r13b = await waterfall('agent/request-error', heldPayload(s13b.agent, { failure: { code: 'PI_AI_ERROR', message: 'opaque gateway body', status: 422 } }), () => { inner13b += 1; return { delegated: true }; });
+check('S13 failure.status 422 delegates without holding', r13b && r13b.delegated === true && inner13b === 1, JSON.stringify(r13b));
+const st13 = await getJson(s9Route, '/session-robustness/api/status');
+check('S13 heldSessions empty after both protocol failures', st13.body.heldSessions.length === 0, JSON.stringify(st13.body.heldSessions));
 
 // D3 — client static assertions: held dock rendered with copy, and the client
 // never touches the llm/retry event chain (held is decided via /release, not a
