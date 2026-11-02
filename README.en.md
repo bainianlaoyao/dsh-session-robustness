@@ -44,6 +44,14 @@ Resume **never re-injects unrelated startup context** (contract `retrySuppressCo
 
 `agent-instructions` (AGENTS.md and similar directive rows) is **never filtered**.
 
+Since 0.4.0, the **wake-notice text itself** is configurable (contract `retryNoticeVisibility`, three tiers, resolved against the current provider and frozen at /retry time) — the goal is keeping the loop-trigger "continue" text out of the model context as much as possible:
+
+- `full` (default, byte-identical to v0.3.2): the complete continue instruction (failure code + resume from the message end + don't repeat finished steps + don't wait for the user)
+- `minimal`: one short line (failure code + "please continue from where it stopped"), the detailed guidance dropped
+- `invisible`: the notice row's `content` is **empty** — the trigger text never reaches the model; the DeepSeek Messages serializer drops empty user rows entirely. The grey UI row and its label (`source.summary`) stay as before.
+
+`invisible` **only applies to allowlisted providers** (`retryNoticeInvisibleProviders`, comma-separated provider ids, empty by default = `invisible` never takes effect). Reason: an emptied user row is **persisted in the session log and replayed on every later request**, and only the DeepSeek Messages serializer drops empty rows — OpenAI / Anthropic gateways reject `content: []` / `content: ''` with a 400. Provider ids are opaque to configuration (e.g. `swift-domestic` actually routes Anthropic-style), so the user must declare the allowlist explicitly; the plugin compares against `agent.model.current()`. Unknown provider, provider not in the allowlist, or an empty allowlist **degrades to `minimal`** — a stray empty row can never 400 a later request. **Clear the allowlist before switching models**: once an invisible (emptied) row is committed, switching that session to a non-allowlisted (OpenAI / Anthropic-style) provider makes every subsequent request fail.
+
 ## Install
 
 ```bash
@@ -79,13 +87,15 @@ session-robustness:
   maxDelayMs: 30000
   jitterRatio: 0.2
   retrySuppressContext: lean # lean | full | off (context suppression for the continue button)
+  retryNoticeVisibility: full # full | minimal | invisible (how much of the wake notice reaches the model)
+  retryNoticeInvisibleProviders: [] # invisible allowlist of provider ids (empty = invisible never applies)
   manualApproval: false   # human-gated retry: hold failures the auto path gives up on
   holdTimeoutMs: 180000   # hold timeout ms (default 3 min); 0 = no timeout
   maxManualApprovals: 1   # max releases per turn; 0 = never hold
   extraRetryableCodes: [] # e.g. INVALID_REQUEST; permanent codes are still refused
 ```
 
-> **Persistence semantics (0.1.8+)**: `/update`, `/pause` and `/resume` apply the change in memory first, then try to persist; the response carries `persisted` — `true` = written to the profile patch (or the local JSON fallback), `false` = effective for this session only (with `persistError`). The Settings page shows 已持久化 or 已保存，仅本次会话生效 accordingly. Only the eight volatile fields — `enabled`, `paused`, `retryableCodes`, `extraRetryableCodes`, `retrySuppressContext`, `manualApproval`, `holdTimeoutMs`, `maxManualApprovals` — are written to the config; the four backoff knobs (`initialDelayMs` / `maxDelayMs` / `jitterRatio` / `maxRetries`) stay memory-only, as before. The plugin-local JSON store lives at `<profile>/session-robustness.json` (or `$DSH_HOME` / `~/.dsh`); writes are atomic (tmp+rename) and re-read at startup. Any persistence failure returns `200 { ok, config, persisted:false, persistError }` with the config still effective for the session (no HTTP 500 since 0.1.9).
+> **Persistence semantics (0.1.8+)**: `/update`, `/pause` and `/resume` apply the change in memory first, then try to persist; the response carries `persisted` — `true` = written to the profile patch (or the local JSON fallback), `false` = effective for this session only (with `persistError`). The Settings page shows 已持久化 or 已保存，仅本次会话生效 accordingly. Only the ten volatile fields — `enabled`, `paused`, `retryableCodes`, `extraRetryableCodes`, `retrySuppressContext`, `manualApproval`, `holdTimeoutMs`, `maxManualApprovals`, `retryNoticeVisibility`, `retryNoticeInvisibleProviders` — are written to the config; the four backoff knobs (`initialDelayMs` / `maxDelayMs` / `jitterRatio` / `maxRetries`) stay memory-only, as before. The plugin-local JSON store lives at `<profile>/session-robustness.json` (or `$DSH_HOME` / `~/.dsh`); writes are atomic (tmp+rename) and re-read at startup. Any persistence failure returns `200 { ok, config, persisted:false, persistError }` with the config still effective for the session (no HTTP 500 since 0.1.9).
 
 ## Manual approval (0.3.0+): human-gated same-turn retry
 

@@ -148,6 +148,7 @@ const {
   DEFAULT_RETRYABLE, NEVER_RETRY, NETWORK_CODES,
   resolveConfig, isRetryable, isRetryableFailure, isProtocolFailure, isNetworkCode, computeDelay,
   dropCodexContinuation, wrapCodexStream, isCodexProvider,
+  resolveNoticeVisibility, retryNoticeMessage, retryNoticeContentMinimal, RETRY_NOTICE_VISIBILITIES,
 } = await import('../lib/index.js');
 
 const pkgMeta = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -466,6 +467,7 @@ function makeAgent(id, events, opts) {
     followup: (msg) => { calls.push(msg); return undefined; },
     ctx: (opts && opts.ctx) || { systemPrompt: {} },
   };
+  if (opts && opts.model) agent.model = opts.model;
   return { agent, calls };
 }
 const failEvents = [
@@ -1079,6 +1081,99 @@ check('S13 failure.status 422 delegates without holding', r13b && r13b.delegated
 const st13 = await getJson(s9Route, '/session-robustness/api/status');
 check('S13 heldSessions empty after both protocol failures', st13.body.heldSessions.length === 0, JSON.stringify(st13.body.heldSessions));
 
+// S14 — v0.4.0: retryNoticeVisibility three tiers. The wake notice may keep the
+// full continue instruction ('full', default = byte-identical to v0.3.2), shrink
+// to one line ('minimal'), or carry NO content block at all ('invisible', the
+// loop-trigger text never reaching the model) — the last only when the agent's
+// current provider is explicitly allowlisted (empty user rows 400 on OpenAI /
+// Anthropic serializers; only the DeepSeek Messages serializer drops them).
+{
+  const visCfg = { retryNoticeVisibility: 'invisible', retryNoticeInvisibleProviders: ['deepseek-official', ' Aside-Gateway-1 '] };
+  check('S14 resolveNoticeVisibility: allowlisted provider (case/space-insensitive) stays invisible',
+    resolveNoticeVisibility(visCfg, 'DeepSeek-Official') === 'invisible' && resolveNoticeVisibility(visCfg, 'aside-gateway-1') === 'invisible', '');
+  check('S14 resolveNoticeVisibility: unlisted provider degrades to minimal',
+    resolveNoticeVisibility(visCfg, 'codex') === 'minimal' && resolveNoticeVisibility(visCfg, 'claude-code') === 'minimal', '');
+  check('S14 resolveNoticeVisibility: unknown provider (empty) degrades to minimal',
+    resolveNoticeVisibility(visCfg, '') === 'minimal' && resolveNoticeVisibility(visCfg, undefined) === 'minimal', '');
+  check('S14 resolveNoticeVisibility: empty allowlist never yields invisible',
+    resolveNoticeVisibility({ retryNoticeVisibility: 'invisible', retryNoticeInvisibleProviders: [] }, 'deepseek-official') === 'minimal', '');
+  check('S14 resolveNoticeVisibility: full/minimal pass through regardless of provider',
+    resolveNoticeVisibility({ retryNoticeVisibility: 'full', retryNoticeInvisibleProviders: [] }, 'x') === 'full'
+    && resolveNoticeVisibility({ retryNoticeVisibility: 'minimal', retryNoticeInvisibleProviders: ['x'] }, 'x') === 'minimal', '');
+  check('S14 resolveConfig default retryNoticeVisibility=full, invalid falls back',
+    resolveConfig({}).retryNoticeVisibility === 'full' && resolveConfig({ retryNoticeVisibility: 'bogus' }).retryNoticeVisibility === 'full'
+    && resolveConfig({ retryNoticeVisibility: 'invisible' }).retryNoticeVisibility === 'invisible', '');
+  check('S14 resolveConfig default retryNoticeInvisibleProviders=[], non-strings dropped',
+    Array.isArray(resolveConfig({}).retryNoticeInvisibleProviders) && resolveConfig({}).retryNoticeInvisibleProviders.length === 0
+    && resolveConfig({ retryNoticeInvisibleProviders: ['a', 3, null, 'a'] }).retryNoticeInvisibleProviders.join(',') === 'a', '');
+  check('S14 RETRY_NOTICE_VISIBILITIES is the closed three-tier list',
+    RETRY_NOTICE_VISIBILITIES.join(',') === 'full,minimal,invisible', JSON.stringify(RETRY_NOTICE_VISIBILITIES));
+  const fullMsg = retryNoticeMessage('rpc-a', 'TIMEOUT', 'hi', 'full');
+  const minMsg = retryNoticeMessage('rpc-b', 'TIMEOUT', 'hi', 'minimal');
+  const invMsg = retryNoticeMessage('rpc-c', 'TIMEOUT', 'hi', 'invisible');
+  check('S14 retryNoticeMessage full: one text block with the detailed instruction',
+    fullMsg.content.length === 1 && fullMsg.content[0].text.includes('从消息末尾继续'), JSON.stringify(fullMsg.content));
+  check('S14 retryNoticeMessage minimal: one short line, code kept, detail dropped',
+    minMsg.content.length === 1 && minMsg.content[0].text.includes('TIMEOUT') && minMsg.content[0].text.includes('请从中断处继续') && !minMsg.content[0].text.includes('不要重复已完成步骤'), JSON.stringify(minMsg.content));
+  check('S14 retryNoticeMessage invisible: empty content array, source label survives',
+    Array.isArray(invMsg.content) && invMsg.content.length === 0 && invMsg.role === 'user'
+    && invMsg.source.kind === 'session-robustness-retry' && invMsg.source.form === 'notice' && invMsg.source.summary.includes('TIMEOUT'), JSON.stringify(invMsg));
+}
+listeners.set('agent/pre-step', []);
+routes.length = 0;
+settingsState.ns = null; settingsState.value = null;
+await apply(makeCtx({
+  entryConfig: { retryNoticeVisibility: 'invisible', retryNoticeInvisibleProviders: ['dp-route'] },
+  agents: { get: (id) => retryEntries.get(id) },
+}));
+const visRoute = routes[routes.length - 1];
+{
+  const visFail = makeAgent('sess-vis-fail', failEvents, { model: { current: () => ({ provider: 'dp-route', model: 'deepseek-chat' }) } });
+  retryEntries.set('sess-vis-fail', visFail.agent);
+  const qv = await post(visRoute, '/session-robustness/api/retry', { sessionId: 'sess-vis-fail' });
+  check('S14 route invisible: allowlisted provider wakes with EMPTY content', qv.status === 200 && visFail.calls.length === 1
+    && Array.isArray(visFail.calls[0].content) && visFail.calls[0].content.length === 0
+    && visFail.calls[0].source.kind === 'session-robustness-retry' && visFail.calls[0].source.summary.includes('TIMEOUT'), JSON.stringify(visFail.calls[0]));
+
+  const visOther = makeAgent('sess-vis-other', failEvents, { model: { current: () => ({ provider: 'codex', model: 'gpt-5' }) } });
+  retryEntries.set('sess-vis-other', visOther.agent);
+  const qvo = await post(visRoute, '/session-robustness/api/retry', { sessionId: 'sess-vis-other' });
+  check('S14 route degrade: non-allowlisted provider wakes with the minimal line', qvo.status === 200 && visOther.calls.length === 1
+    && visOther.calls[0].content.length === 1 && visOther.calls[0].content[0].text.includes('请从中断处继续'), JSON.stringify(visOther.calls[0]));
+
+  const visNoModel = makeAgent('sess-vis-nomodel', failEvents);
+  retryEntries.set('sess-vis-nomodel', visNoModel.agent);
+  const qvn = await post(visRoute, '/session-robustness/api/retry', { sessionId: 'sess-vis-nomodel' });
+  check('S14 route degrade: agent without model.current wakes with the minimal line', qvn.status === 200 && visNoModel.calls.length === 1
+    && visNoModel.calls[0].content.length === 1 && visNoModel.calls[0].content[0].text.includes('请从中断处继续'), JSON.stringify(visNoModel.calls[0]));
+
+  // The invisible notice still claims the arm at pre-step under lean filtering:
+  // an empty-content row is the turn's input and is never filtered. Keep the
+  // visRoute apply's pre-step listener registered (it is the one under test).
+  const visDecision = await waterfall('agent/pre-step', { agent: visFail.agent, turn: 2, step: 1, signal: makeAbort().signal }, () => Promise.resolve({
+    kind: 'enter',
+    messages: [
+      { id: visFail.calls[0].id, role: 'user', content: visFail.calls[0].content, source: visFail.calls[0].source },
+      { id: 'tc1', role: 'user', content: [{ type: 'text', text: 'clock' }], source: { kind: 'time-context', name: 'time-context' } },
+    ],
+  }));
+  check('S14 pre-step keeps the invisible (empty-content) notice row, filters time-context',
+    visDecision.messages.length === 1 && visDecision.messages[0].source.kind === 'session-robustness-retry' && visDecision.messages[0].content.length === 0,
+    JSON.stringify(visDecision.messages && visDecision.messages.map((m) => m.source && m.source.kind)));
+
+  // minimal tier end-to-end via entryConfig.
+  listeners.set('agent/pre-step', []);
+  routes.length = 0;
+  settingsState.ns = null; settingsState.value = null;
+  await apply(makeCtx({ entryConfig: { retryNoticeVisibility: 'minimal' }, agents: { get: (id) => retryEntries.get(id) } }));
+  const minRoute = routes[routes.length - 1];
+  const minFail = makeAgent('sess-min-fail', failEvents, { model: { current: () => ({ provider: 'dp-route' }) } });
+  retryEntries.set('sess-min-fail', minFail.agent);
+  const qmin = await post(minRoute, '/session-robustness/api/retry', { sessionId: 'sess-min-fail' });
+  check('S14 route minimal tier: short line regardless of provider', qmin.status === 200 && minFail.calls.length === 1
+    && minFail.calls[0].content.length === 1 && minFail.calls[0].content[0].text.includes('请从中断处继续') && !minFail.calls[0].content[0].text.includes('不要重复已完成步骤'), JSON.stringify(minFail.calls[0]));
+}
+
 // D3 — client static assertions: held dock rendered with copy, and the client
 // never touches the llm/retry event chain (held is decided via /release, not a
 // retry event — state-machine mutual exclusion).
@@ -1087,6 +1182,9 @@ check('S13 heldSessions empty after both protocol failures', st13.body.heldSessi
   check('D3 client.js renders the held dock', clientSrc.includes('sr-dock held') && clientSrc.includes('held.messagePreview'), 'held dock');
   check('D3 client.js dock copy 等待人工放行 / 重试 / 取消', clientSrc.includes('等待人工放行') && clientSrc.includes('重试') && clientSrc.includes('取消'), 'dock copy');
   check('D3 client.js has no llm/retry event-chain reference', !clientSrc.includes('model-retry') && !clientSrc.includes('llm/retry'), 'no retry event');
+  check('S14 client.js settings expose visibility select + invisible allowlist',
+    clientSrc.includes('retryNoticeVisibility') && clientSrc.includes('retryNoticeInvisibleProviders')
+    && clientSrc.includes('不进模型上下文') && clientSrc.includes('invisible 白名单 provider'), 'settings fields');
 }
 
 console.log(failures === 0 ? '\nsmoke: ALL GREEN' : `\nsmoke: ${failures} FAILED`);

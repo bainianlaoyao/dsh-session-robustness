@@ -57,7 +57,15 @@ notice 消息：`role: user`，`content` 为一条继续指令（含失败错误
 - `full`：再滤 `runtime-context` 行，并在本次 turn 内整体抑制运行时上下文快照（turn 结束自动恢复）
 - `off`：保留全部注入行，不过滤
 
-`agent-instructions`（AGENTS.md 等说明行）**永不过滤**。 等说明行）**永不过滤**。
+`agent-instructions`（AGENTS.md 等说明行）**永不过滤**。
+
+0.4.0 起，「继续上一轮」投递的**一次性提示文本本身**也可控（契约 `retryNoticeVisibility`，三档，在 /retry 时按当前 provider 解析冻结）——目的是尽量不让「为触发 dsh loop 而输入的 continue」占用模型上下文：
+
+- `full`（默认，与 v0.3.2 逐字节一致）：完整继续指令（错误码 + 从消息末尾继续 + 不重复已完成步骤 + 不等待用户补充）
+- `minimal`：缩成一行短提示（仅错误码 + 「请从中断处继续」），省掉细则
+- `invisible`：notice 行的 `content` **置空**——模型侧完全不进这段触发文本，DeepSeek Messages 序列化器会整行丢弃空 user 行；UI 灰条与标签（`source.summary`）照常保留
+
+`invisible` **只对白名单 provider 生效**（`retryNoticeInvisibleProviders`，逗号分隔的 provider id，默认为空 = `invisible` 从不生效）。原因：置空的 user 行会**持久留在会话记录里**并在之后每个请求重放，而只有 DeepSeek Messages 序列化会丢弃空行——OpenAI / Anthropic 网关会对 `content: []` / `content: ''` 报 400。provider 命名对配置不透明（`swift-domestic` 实际走 Anthropic 形状等），所以只能由用户显式声明，插件从 `agent.model.current()` 取当前 provider 比对；取不到 provider、provider 不在白名单、或白名单为空时**自动降级为 `minimal`**，绝不让一条空行有机会 400 后续请求。**切换模型前请先清空白名单**：一条 invisible 置空的行一旦落库，之后切到非白名单（OpenAI / Anthropic 形状）provider 会让该会话后续请求持续被拒。
 
 0.3.0 起，可选 **人工放行（同轮重试）**：manualApproval 为 true 时，自动退避路径**放弃**的失败（不可自动重试的瞬态失败，或自动次数上限用尽）不再直接结束回合，而是 **挂起等待人工决定**——聊天里出现「等待人工放行」栏（releasesSoFar/maxManualApprovals、剩余时间、错误码、messagePreview ≤120 字），两个按钮：
 
@@ -125,13 +133,15 @@ session-robustness:
   maxDelayMs: 30000
   jitterRatio: 0.2
   retrySuppressContext: lean # lean | full | off（继续上一轮时的上下文抑制）
+  retryNoticeVisibility: full # full | minimal | invisible（继续提示文本进上下文的程度）
+  retryNoticeInvisibleProviders: [] # invisible 白名单 provider id（空 = invisible 从不生效）
   manualApproval: false   # 人工放行：on 时自动路径放弃的失败挂起等人工决定
   holdTimeoutMs: 180000   # 挂起超时 ms；0 = 不限时（默认 3 分钟）
   maxManualApprovals: 1   # 每轮最多放行次数；0 = 永不挂起
   extraRetryableCodes: [] # 例如 INVALID_REQUEST；永久错误仍会被拒绝
 ```
 
-> **持久化语义（0.1.8 起）**：`/update`、`/pause`、`/resume` 先内存生效、再尝试持久化；响应带 `persisted` — `true` = 已写入配置权威文件（本地 JSON），`false` = 仅本次会话生效（附 `persistError`）。设置页会显示「已持久化」或「已保存，仅本次会话生效」。只有 `enabled` / `paused` / `retryableCodes` / `extraRetryableCodes` / `retrySuppressContext` / `manualApproval` / `holdTimeoutMs` / `maxManualApprovals` 八个 volatile 字段会写入配置；四项退避参数（initialDelayMs / maxDelayMs / jitterRatio / maxRetries）保持仅内存生效。写入为原子 tmp+rename、启动时读回；任何持久化失败均返回 `200 { ok, config, persisted:false, persistError }`，配置仍在本次会话生效（0.1.9 起不再 HTTP 500）。
+> **持久化语义（0.1.8 起）**：`/update`、`/pause`、`/resume` 先内存生效、再尝试持久化；响应带 `persisted` — `true` = 已写入配置权威文件（本地 JSON），`false` = 仅本次会话生效（附 `persistError`）。设置页会显示「已持久化」或「已保存，仅本次会话生效」。只有 `enabled` / `paused` / `retryableCodes` / `extraRetryableCodes` / `retrySuppressContext` / `manualApproval` / `holdTimeoutMs` / `maxManualApprovals` / `retryNoticeVisibility` / `retryNoticeInvisibleProviders` 十个 volatile 字段会写入配置；四项退避参数（initialDelayMs / maxDelayMs / jitterRatio / maxRetries）保持仅内存生效。写入为原子 tmp+rename、启动时读回；任何持久化失败均返回 `200 { ok, config, persisted:false, persistError }`，配置仍在本次会话生效（0.1.9 起不再 HTTP 500）。
 
 ## 不是什么
 
