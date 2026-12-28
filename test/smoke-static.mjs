@@ -422,6 +422,7 @@ check('abort during backoff does not retry', cancelled === undefined, JSON.strin
 // shift-first): it retries twice then delegates. Our plugin is INNER
 // (registered later) and must retry after that budget is gone.
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 settingsState.ns = null;
 settingsState.value = null;
 routes.length = 0;
@@ -655,6 +656,7 @@ check('client shows persisted / memory-only outcome after save', clientSrc.inclu
 
 // ---- t4: config persistence contract (memory-first, never 500) ----
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -688,6 +690,7 @@ check('external settings edit resyncs current', st3.body.config.retrySuppressCon
 
 // restart re-reads the profile entry
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -697,6 +700,7 @@ check('startup reads initial config from profile entry', st4.body.config.retrySu
 
 // settings service absent -> plugin-local JSON persistence + restart read
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -707,6 +711,7 @@ const j1 = await post(routes[routes.length - 1], '/session-robustness/api/update
 const jsonPath = join(jStore, 'session-robustness.json');
 check('settings-less update persists to local JSON (node:fs store)', j1.status === 200 && j1.body.ok && j1.body.persisted === true && j1.body.via === 'json' && readFileSync(jsonPath, 'utf8').includes('"retrySuppressContext": "off"'), JSON.stringify({ status: j1.status, persisted: j1.body && j1.body.persisted, via: j1.body && j1.body.via, file: jsonPath }));
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -718,6 +723,7 @@ check('restart configSource -> via json, settable false, real jsonPath', stJ.bod
 // ---- t6 (0.1.9): storage-independent persistence — no path may 500 ----
 // describe() WITHOUT our ns -> settable=false -> JSON is the authority.
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -735,6 +741,7 @@ check('pause under JSON authority -> 200 persisted:true', nd3.status === 200 && 
 
 // describe() WITH our ns -> settings path: configSource.via=settings.
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -750,6 +757,7 @@ check('settings update -> 200 persisted via settings + configSource.via=settings
 const badParent = join(tmpdir(), 'dsh-session-robustness-smoke-parent-' + process.pid);
 writeFileSync(badParent, 'not a directory');
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -789,6 +797,7 @@ const delayMs = (ms) => new Promise((r) => setTimeout(r, ms));
 // S1 — manualApproval=false (default, 裁定 2): byte-equivalent to v0.2.0 —
 // the hold branch never runs; non-retryable failures still delegate.
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -807,6 +816,7 @@ check('S1 /release with manualApproval off -> 409 CONFLICT_MODE', sr1b.status ==
 // S2 — decision table (裁定 1) with manualApproval=true, fast backoff.
 const hProbes = new Map();
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -888,6 +898,7 @@ await r4P;
 // waterfall's recover listener and the release/pause/retry routes must share
 // one apply (hold state is per-apply).
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -1014,6 +1025,7 @@ check('S7 hold cleared after pause', st7b.body.heldSessions.length === 0, '');
 
 // S6 — holdTimeoutMs small -> resolves undefined (error turn), hold cleared.
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -1033,6 +1045,7 @@ check('S6 hold cleared after timeout', st6.body.heldSessions.length === 0, JSON.
 
 // S7a — paused: never held (gate short-circuits before the hold branch).
 listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -1048,6 +1061,7 @@ check('S7 heldSessions empty while paused', st7.body.heldSessions.length === 0, 
 
 // S9 — D1 regression: NON-canonical NEVER_RETRY spellings never hold (normalized
 // via isNeverRetryCode; invalid_api_key covered by the INVALID_API_KEY entry).listeners.set('agent/request-error', []);
+listeners.set('agent/request-finish', []);
 listeners.set('agent/pre-step', []);
 listeners.set('llm/stream', []);
 routes.length = 0;
@@ -1174,6 +1188,101 @@ const visRoute = routes[routes.length - 1];
     && minFail.calls[0].content.length === 1 && minFail.calls[0].content[0].text.includes('请从中断处继续') && !minFail.calls[0].content[0].text.includes('不要重复已完成步骤'), JSON.stringify(minFail.calls[0]));
 }
 
+// ---- S15 dsh 0.4.0-rc.1 — agent/request-finish + new Chat snapshot ----
+// dsh 0.4.0-rc.1 replaces agent/request-error with agent/request-finish: the
+// event fires for every finished attempt and carries `reason` (error/aborted
+// failures) plus `config.provider`. The client RetryButton also reads the new
+// ChatSnapshot order/nodes store instead of the removed legacy.nodes slice.
+{
+  listeners.set('agent/request-error', []);
+  listeners.set('agent/request-finish', []);
+  listeners.set('agent/pre-step', []);
+  listeners.set('llm/stream', []);
+  routes.length = 0;
+  settingsState.ns = null; settingsState.value = null;
+  await apply(makeCtx());
+  const fRoute = routes[routes.length - 1];
+  check('S15 listens on both agent/request-finish and agent/request-error',
+    (listeners.get('agent/request-finish') || []).length === 1 && (listeners.get('agent/request-error') || []).length === 1);
+  await post(fRoute, '/session-robustness/api/update', { initialDelayMs: 10, maxDelayMs: 10, jitterRatio: 0 });
+
+  const fAbort = makeAbort();
+  const fAgent = { id: 'sess-rf-1', session: { id: 'sess-rf-1' } };
+  const finishPayload = (over) => Object.assign({
+    agent: fAgent, turn: 2, step: 1, attemptId: 'att-1',
+    config: { provider: 'pi-ai-rf', model: 'm' },
+    reason: { kind: 'stop' },
+    startTime: 1, endTime: 2,
+    signal: fAbort.signal,
+  }, over || {});
+
+  let innerStop = 0;
+  const stopDecision = await waterfall('agent/request-finish', finishPayload(), () => { innerStop += 1; return Promise.resolve(undefined); });
+  check('S15 request-finish non-failure (stop) delegates unchanged',
+    stopDecision === undefined && innerStop === 1, JSON.stringify(stopDecision));
+
+  const retryDecision = await waterfall('agent/request-finish', finishPayload({
+    reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'request timed out' } },
+  }), () => Promise.resolve('inner'));
+  check('S15 request-finish error TIMEOUT → retry (reads reason.failure)',
+    retryDecision && retryDecision.kind === 'retry', JSON.stringify(retryDecision));
+  const fSt = await getJson(fRoute, '/session-robustness/api/status');
+  check('S15 request-finish provider comes from config.provider',
+    fSt.body.active.some((r) => r.sessionId === 'sess-rf-1' && r.provider === 'pi-ai-rf' && r.code === 'TIMEOUT'), JSON.stringify(fSt.body.active));
+  await emitEvent('agent/status', { agent: fAgent, status: 'idle' });
+
+  let innerAuth = 0;
+  const authDecision = await waterfall('agent/request-finish', finishPayload({
+    agent: { id: 'sess-rf-auth', session: { id: 'sess-rf-auth' } },
+    reason: { kind: 'error', failure: { code: 'AUTH', message: 'bad key' } },
+  }), () => { innerAuth += 1; return Promise.resolve({ delegated: true }); });
+  check('S15 request-finish AUTH delegates',
+    authDecision && authDecision.delegated === true && innerAuth === 1, JSON.stringify(authDecision));
+
+  const abortedAbort = makeAbort();
+  abortedAbort.abort();
+  let innerAbort = 0;
+  const abortedDecision = await waterfall('agent/request-finish', finishPayload({
+    agent: { id: 'sess-rf-abort', session: { id: 'sess-rf-abort' } },
+    reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'user cancelled' } },
+    signal: abortedAbort.signal,
+  }), () => { innerAbort += 1; return Promise.resolve({ delegated: true }); });
+  check('S15 request-finish aborted finish with aborted signal delegates',
+    abortedDecision && abortedDecision.delegated === true && innerAbort === 1, JSON.stringify(abortedDecision));
+
+  let inner422 = 0;
+  const protocolDecision = await waterfall('agent/request-finish', finishPayload({
+    agent: { id: 'sess-rf-422', session: { id: 'sess-rf-422' } },
+    reason: { kind: 'error', failure: { code: 'PI_AI_ERROR', message: '422: rejected body' } },
+  }), () => { inner422 += 1; return Promise.resolve({ delegated: true }); });
+  check('S15 request-finish protocol 422 delegates (never retried)',
+    protocolDecision && protocolDecision.delegated === true && inner422 === 1, JSON.stringify(protocolDecision));
+
+  // manualApproval hold through the request-finish payload.
+  listeners.set('agent/request-error', []);
+  listeners.set('agent/request-finish', []);
+  listeners.set('agent/pre-step', []);
+  listeners.set('llm/stream', []);
+  routes.length = 0;
+  settingsState.ns = null; settingsState.value = null;
+  await apply(makeCtx({ entryConfig: { manualApproval: true } }));
+  const hfRoute = routes[routes.length - 1];
+  const holdProbe = mkProbe('sess-rf-hold');
+  const holdP = waterfall('agent/request-finish', finishPayload({
+    agent: holdProbe.agent,
+    config: { provider: 'pi-ai', model: 'm' },
+    reason: { kind: 'error', failure: { code: 'PI_AI_ERROR', message: 'opaque provider rejection' } },
+  }), () => Promise.resolve({ delegated: true }));
+  await delayMs(25);
+  const hfSt = await getJson(hfRoute, '/session-robustness/api/status');
+  check('S15 request-finish failure enters manualApproval hold',
+    hfSt.body.heldSessions.some((h) => h.sessionId === 'sess-rf-hold' && h.code === 'PI_AI_ERROR'), JSON.stringify(hfSt.body.heldSessions));
+  const hfRel = await post(hfRoute, '/session-robustness/api/release', { sessionId: 'sess-rf-hold', action: 'retry' });
+  const holdDecision = await holdP;
+  check('S15 held request-finish release resolves same-turn retry',
+    hfRel.status === 200 && holdDecision && holdDecision.kind === 'retry', JSON.stringify({ rel: hfRel.body, holdDecision }));
+}
+
 // D3 — client static assertions: held dock rendered with copy, and the client
 // never touches the llm/retry event chain (held is decided via /release, not a
 // retry event — state-machine mutual exclusion).
@@ -1185,6 +1294,11 @@ const visRoute = routes[routes.length - 1];
   check('S14 client.js settings expose visibility select + invisible allowlist',
     clientSrc.includes('retryNoticeVisibility') && clientSrc.includes('retryNoticeInvisibleProviders')
     && clientSrc.includes('不进模型上下文') && clientSrc.includes('invisible 白名单 provider'), 'settings fields');
+  check('S15 client.js reads 0.4 Chat snapshot order/nodes, skips turn-tail, keeps legacy fallback',
+    clientSrc.includes('chatSnapshot.order') && clientSrc.includes('chatSnapshot.nodes') && clientSrc.includes('chatSnapshot.legacy')
+    && clientSrc.includes('"turn-tail"'), 'client chat snapshot');
+  check('S15 client.js turn-error data payload supported (tailInfo.code)',
+    clientSrc.includes('tailInfo') && clientSrc.includes('tailInfo.code'), 'client turn-error data');
 }
 
 console.log(failures === 0 ? '\nsmoke: ALL GREEN' : `\nsmoke: ${failures} FAILED`);

@@ -13,7 +13,7 @@ DSH 已经有官方重试执行器 `@deepseek-ai/dsh-llm-retry`：
 - **省略时是 `mode: normal`，默认 `maxRetries = 5`**
 - 合格 code：`EMPTY_RESPONSE` / `RATE_LIMIT` / `SERVER` / `TIMEOUT` / `TRANSPORT`（官方）；本插件额外无条件覆盖 `STREAM_CLOSED` / `MALFORMED_RESPONSE` / `STREAM` / `HTTP_408` / `HTTP_409` / `HTTP_425` / `HTTP_429` / `HTTP_499` / `HTTP_5xx`
 
-所以一次 TIMEOUT 通常是：界面「已重试模型请求 (n/5)」，5/5 之后 `agent/request-error` 不再返回 `{ kind: 'retry' }`，loop 把失败当成终态，turn 结束。
+所以一次 TIMEOUT 通常是：界面「已重试模型请求 (n/5)」，5/5 之后请求恢复 waterfall（dsh 0.4.0-rc.1 起是 `agent/request-finish`，旧版是 `agent/request-error`）不再返回 `{ kind: 'retry' }`，loop 把失败当成终态，turn 结束。
 
 官方也有 `retryPolicy.mode: always`（无次数上限、连 AUTH/QUOTA 也会一直重）。本插件 **不走那条路**：永久错误等也没用，无限重试会把会话挂死并烧钱。本插件只覆盖瞬时 API 失败。
 
@@ -21,7 +21,7 @@ DSH 已经有官方重试执行器 `@deepseek-ai/dsh-llm-retry`：
 
 ```
 adapter 流失败
-  → agent/request-error waterfall
+  → agent/request-finish (dsh 0.4+) / agent/request-error (dsh ≤ 0.3) waterfall
     → compaction（只处理 CONTEXT_WINDOW_EXCEEDED）
     → dsh-llm-retry（normal：合格 code 最多 5 次）
     → 本插件（官方预算耗尽后，瞬时失败继续重试）
@@ -31,11 +31,11 @@ adapter 流失败
 - 退避：指数 + 抖动；提供方 `Retry-After` 在上限内优先
 - 用户点 Stop / 取消 turn：立即停止
 - 设置页可暂停 / 关闭，不必卸插件
-- 父会话和 in-process 子 agent 共用 host 上的 `agent/request-error` waterfall，都会接管。进程外 / ACP 子 agent 不会。
+- 父会话和 in-process 子 agent 共用 host 上的请求恢复 waterfall（dsh 0.4.0-rc.1 起是 `agent/request-finish`，旧版是 `agent/request-error`），都会接管。进程外 / ACP 子 agent 不会。
 
 永不重试：`AUTH`、`MISSING_CREDENTIAL`、`INVALID_CREDENTIAL`、`INVALID_CREDENTIAL_CODE`、`INVALID_API_KEY`、`QUOTA`、`CONTEXT_WINDOW_EXCEEDED`、`NO_ADAPTER`、`ABORTED`。上下文溢出仍交给官方 compaction。用户 Stop 不会被重试。
 
-0.1.3 起，能进 `agent/request-error` 的**网络失败一律无条件重试**，不再依赖文案：SSE 对端关闭（`STREAM_CLOSED`，例如 `ended without [DONE]`）、半截 JSON（`MALFORMED_RESPONSE`）、Responses 未识别流失败（`STREAM`）、HTTP 408/409/425/429/499/5xx。0.1.5 起还包括适配器原样透传的 `stream_read_error`，以及网关文案 `Upstream request failed`（pi-ai 常落成 `PI_AI_ERROR`）。`PI_AI_ERROR` / `UNKNOWN` / 未知码仍用文案启发式（Codex overloaded、Upstream request failed 等）。`HTTP_400` / `INVALID_REQUEST` / `CONTENT_FILTER` 仍不重试。
+0.1.3 起，能进请求恢复 waterfall（`agent/request-error` / `agent/request-finish`）的**网络失败一律无条件重试**，不再依赖文案：SSE 对端关闭（`STREAM_CLOSED`，例如 `ended without [DONE]`）、半截 JSON（`MALFORMED_RESPONSE`）、Responses 未识别流失败（`STREAM`）、HTTP 408/409/425/429/499/5xx。0.1.5 起还包括适配器原样透传的 `stream_read_error`，以及网关文案 `Upstream request failed`（pi-ai 常落成 `PI_AI_ERROR`）。`PI_AI_ERROR` / `UNKNOWN` / 未知码仍用文案启发式（Codex overloaded、Upstream request failed 等）。`HTTP_400` / `INVALID_REQUEST` / `CONTENT_FILTER` 仍不重试。
 
 进不了 waterfall 的失败本插件也接不到：`prepareCall` 抛错、标题/摘要走的 `ctx.llm.stream()`、工具调用失败。
 
@@ -107,6 +107,8 @@ dsh plugin --profile web add github:bainianlaoyao/dsh-session-robustness
 ```
 
 包声明了 `dsh.bundle.patch` + `dsh.client`。安装后重启 web profile，设置页会出现 **会话鲁棒性**。
+
+兼容 dsh `>=0.2.1-rc.2 <0.5.0-0`：dsh 0.2–0.3 监听 `agent/request-error`，dsh 0.4.0-rc.1 起监听 `agent/request-finish`（非失败 finish 原样放行）；客户端「继续上一轮」同时读取旧 Chat 快照 `legacy.nodes` 与 0.4 的 `order` + `nodes.get()`。
 
 本地开发（本仓库）：
 

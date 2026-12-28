@@ -12,7 +12,7 @@ This is not a client-side "continue" after the turn has already ended, and it do
 
 Official `mode: always` retries **every** failure including AUTH/QUOTA. This plugin does not: permanent errors cannot succeed by waiting.
 
-From 0.1.3 every capturable network failure that reaches `agent/request-error` is retried unconditionally: `STREAM_CLOSED`, `MALFORMED_RESPONSE`, `STREAM`, `HTTP_408` / `409` / `425` / `429` / `499` / `5xx`. From 0.1.5 that also includes adapter-native `stream_read_error` and gateway wording `Upstream request failed` (usually classified as catch-all `PI_AI_ERROR`). Catch-all `PI_AI_ERROR` / `UNKNOWN` / unknown adapter codes still use the message heuristic.
+From 0.1.3 every capturable network failure that reaches the request-recovery waterfall (`agent/request-error` on dsh ≤ 0.3, `agent/request-finish` from dsh 0.4.0-rc.1) is retried unconditionally: `STREAM_CLOSED`, `MALFORMED_RESPONSE`, `STREAM`, `HTTP_408` / `409` / `425` / `429` / `499` / `5xx`. From 0.1.5 that also includes adapter-native `stream_read_error` and gateway wording `Upstream request failed` (usually classified as catch-all `PI_AI_ERROR`). Catch-all `PI_AI_ERROR` / `UNKNOWN` / unknown adapter codes still use the message heuristic.
 
 OpenAI Codex overloaded is a special case: pi-ai classifies
 
@@ -22,7 +22,7 @@ as catch-all `PI_AI_ERROR`, not `SERVER`. From 0.1.2 the plugin retries catch-al
 
 Never retried: `AUTH`, `MISSING_CREDENTIAL`, `INVALID_CREDENTIAL`, `INVALID_CREDENTIAL_CODE`, `INVALID_API_KEY`, `QUOTA`, `CONTEXT_WINDOW_EXCEEDED`, `NO_ADAPTER`, `ABORTED`. Context overflow stays with official compaction. User Stop is not retried.
 
-Failures that never enter `agent/request-error` are out of scope: throws from `prepareCall`, title/summary `ctx.llm.stream()`, and tool failures. In-process subagents share the host waterfall; ACP / out-of-process subagents do not.
+Failures that never enter that waterfall are out of scope: throws from `prepareCall`, title/summary `ctx.llm.stream()`, and tool failures. In-process subagents share the host waterfall; ACP / out-of-process subagents do not.
 
 From 0.1.6, **openai-codex only**: a failed stream drops that session's WebSocket continuation (`previous_response_id`). pi-ai `websocket-cached` / `auto` can keep a failed stream's `response.id` as the next-request anchor, so later retries stay stuck even after the API is healthy. The drop also runs during the official 5 retries (`llm/stream` is observed, not retried in-stream). Successful Codex streams keep their continuation. Server-side prompt cache and the DSH session log are untouched. Other providers are not closed. The drop calls pi-ai's `closeOpenAICodexWebSocketSessions`, which is not a documented public API — the plugin feature-detects it (`typeof === 'function'`) and degrades to `{ dropped:false, reason:'not-loaded', tried }` (reported in `/status` codexDrop) if a pi-ai upgrade removes or renames it.
 
@@ -67,6 +67,8 @@ dsh plugin --profile web add github:bainianlaoyao/dsh-session-robustness
 Then restart the web profile. Settings → **会话鲁棒性**.
 
 The package declares `dsh.bundle.patch` + `dsh.client`. `dsh plugin add` installs the package and appends it to `dsh.profile.bundles`.
+
+Compatible with dsh `>=0.2.1-rc.2 <0.5.0-0`: dsh 0.2–0.3 listens on `agent/request-error`, dsh 0.4.0-rc.1+ listens on `agent/request-finish` (non-failure finishes delegate unchanged); the client 继续上一轮 button reads both the old Chat snapshot `legacy.nodes` and the 0.4 `order` + `nodes.get()` store.
 
 ## Usage
 
